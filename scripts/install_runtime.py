@@ -102,6 +102,7 @@ CORE_FILES = (
     "install_runtime.py",
     "install-windows.ps1",
     "memoryctl",
+    "memw.py",
     "stop-hook.ps1",
 )
 SUPPORT_FILES = (

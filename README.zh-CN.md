@@ -171,6 +171,12 @@ python3 scripts/install_runtime.py --config-root "$HOME/.config/agent-memory"
 
 ```bash
 scripts/memoryctl --actor claude search "项目状态" --limit 5
+
+# 一条命令完成网关写入与候选处置（--stdin 避免笔记正文进入进程参数；内部完整执行 read-target -> prepare -> apply + closeout 并校验回执哈希）：
+printf '%s\n' "已完成超时参数核验" | scripts/memw.py --actor claude note "项目/example.md" --stdin --section "当前有效摘要"
+scripts/memw.py --actor claude done --used 1
+
+# 或直接调用底层 JSON 写入网关：
 AGENT_MEMORY_SESSION_ID="host-session-id" \
 scripts/memoryctl --actor codex write read-target --json <<'JSON'
 {"schema_version":2,"target_relative_path":"项目/example.md","app_id":"example-app","project_id":"example-project"}

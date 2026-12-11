@@ -167,11 +167,18 @@ Keep one Markdown vault, one Git baseline, one SQLite database, one optional Zve
 ```bash
 scripts/memoryctl --actor codex search "project status" --limit 5
 
+# One-command Write Gateway wrapper (runs read-target -> prepare -> apply + closeout; --stdin keeps private note text out of process argv):
+printf '%s\n' "Verified the new timeout floor." | scripts/memw.py --actor codex note "项目/example.md" --stdin --section "当前有效摘要"
+scripts/memw.py --actor codex done --used 1
+
+# Or call the low-level JSON gateway directly:
 AGENT_MEMORY_SESSION_ID="host-session-id" \
 scripts/memoryctl --actor codex write read-target --json <<'JSON'
 {"schema_version":2,"target_relative_path":"项目/example.md","app_id":"example-app","project_id":"example-project"}
 JSON
 ```
+
+`scripts/memw.py` is installed alongside `memoryctl` in the managed runtime (`~/.config/agent-memory/scripts/memw.py`): `memw.py note` appends a dated bullet to an existing section (prefer `--stdin` so private note content never enters local or remote SSH process arguments), `memw.py write` submits a full `--proposal` (with initial-SHA CAS pinning) or JSON `--ops` edit list, and `memw.py done` records candidate adoption/rejection dispositions in one call. Every write still traverses the full Write Gateway (`read-target` → `prepare` → `apply` + `closeout`) and verifies that the final receipt hash matches the submitted proposal.
 
 Use the returned full content and `read_token` to create one exact final proposal, then send it to `write prepare` and, after the required exact authorization, `write apply`. Apply carries the returned proposal hashes and monotonic `fencing_token`; successful apply runs scoped closeout itself. Claims are session-hashed projections of the active intent, not write permission. One canonical path has at most one live lease, and a late holder of an older fencing token cannot apply or close out.
 
