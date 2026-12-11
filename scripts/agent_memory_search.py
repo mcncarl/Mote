@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
 import copy
 import datetime as dt
 import hashlib
@@ -33,6 +34,10 @@ STATE_DB = expand_path(env_value("STATE_DB", "$HOME/.config/agent-memory/state.s
 ZVEC_SCRIPT = SCRIPT_ROOT / "agent_memory_zvec_index.py"
 ZVEC_PYTHON = env_value("ZVEC_PYTHON", sys.executable)
 _ORIG_SUBPROCESS_RUN = subprocess.run
+_SEARCH_READY_VERIFIED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_SEARCH_READY_VERIFIED",
+    default=False,
+)
 REVIEW_OVERDUE_WARNING = "memory_review_overdue"
 NON_REVIEWABLE_VERIFICATION_SOURCES = {"structural", "snapshot"}
 UNVERIFIED_VERIFICATION_SOURCES = {"mtime_fallback", "needs_review"}
@@ -315,7 +320,8 @@ def compact_match_text(text: str) -> str:
 
 
 def connect(*, read_only: bool = False) -> sqlite3.Connection:
-    assert_runtime_ready("search")
+    if not _SEARCH_READY_VERIFIED.get():
+        assert_runtime_ready("search")
     return secure_sqlite_connect(
         STATE_DB,
         create=False,
@@ -1117,12 +1123,16 @@ def _zvec_search_in_process_payload(args: argparse.Namespace) -> dict[str, Any] 
     collection_path = expand_path(
         env_value("VECTOR_DIR", str(zvec_mod.DEFAULT_COLLECTION_PATH))
     ).resolve()
+    socket_base = expand_path(
+        env_value("EMBEDDING_WORKER_SOCKET", str(embedding_worker.DEFAULT_SOCKET_BASE))
+    ).resolve()
 
     resolved_revision = raw_revision
     model_manifest_sha = ""
     binding_id = ""
     try:
-        zvec_mod.assert_runtime_ready("zvec")
+        if not _SEARCH_READY_VERIFIED.get():
+            zvec_mod.assert_runtime_ready("zvec")
         resolved_revision, model_manifest_sha = embedding_worker.resolve_model_binding(
             model,
             raw_revision,
@@ -1135,7 +1145,15 @@ def _zvec_search_in_process_payload(args: argparse.Namespace) -> dict[str, Any] 
             embedding_dim,
             model_manifest_sha,
         )
-        with contextlib.closing(zvec_mod.connect(STATE_DB, read_only=True)) as zvec_conn:
+        with contextlib.closing(
+            secure_sqlite_connect(
+                STATE_DB,
+                create=False,
+                read_only=True,
+                row_factory=sqlite3.Row,
+                pragmas=("PRAGMA busy_timeout=10000",),
+            )
+        ) as zvec_conn:
             zvec_mod.assert_schema_ready(zvec_conn)
             zvec_mod.assert_index_binding(zvec_conn, binding_id)
             remaining = max(deadline - time.monotonic(), 0.05)
@@ -1147,6 +1165,7 @@ def _zvec_search_in_process_payload(args: argparse.Namespace) -> dict[str, Any] 
                 cold_timeout=min(cold_timeout, remaining),
                 warm_timeout=min(warm_timeout, remaining),
                 idle_seconds=idle_seconds,
+                socket_base=socket_base,
                 model_manifest=model_manifest,
             )
             vector_candidate_limit = min(
@@ -2046,6 +2065,25 @@ def run_search(args: argparse.Namespace) -> tuple[list[SearchResult], list[str],
         # Check before starting any backend/Worker so a caller-supplied flag or
         # environment override cannot even execute the production v2 path.
         raise shadow_gate.ShadowGateError("HYBRID_V2_CUTOVER_ATTESTATION_REQUIRED")
+    ready_preverified = False
+    try:
+        assert_runtime_ready("search")
+        ready_preverified = True
+    except RuntimeTransitionError:
+        ready_preverified = False
+    ready_token = _SEARCH_READY_VERIFIED.set(True) if ready_preverified else None
+    try:
+        return _run_search_body(args, started, requested_ranking)
+    finally:
+        if ready_token is not None:
+            _SEARCH_READY_VERIFIED.reset(ready_token)
+
+
+def _run_search_body(
+    args: argparse.Namespace,
+    started: float,
+    requested_ranking: str,
+) -> tuple[list[SearchResult], list[str], bool]:
     warnings: list[str] = []
     result_by_backend: dict[str, list[SearchResult]] = {}
     task_health: dict[str, bool] = {}
@@ -2054,15 +2092,17 @@ def run_search(args: argparse.Namespace) -> tuple[list[SearchResult], list[str],
     semantic_enabled = run_v2 and not bool(getattr(args, "no_zvec", False)) and str(
             getattr(args, "semantic_mode", "auto") or "auto"
         ) != "off"
-    max_workers = int(run_checkpoint) + int(run_v2) + int(semantic_enabled)
+    max_workers = int(run_checkpoint) + int(run_v2) + int(semantic_enabled) + 1
+    projection_health: dict[str, Any] = {"status": "unavailable"}
     with ThreadPoolExecutor(max_workers=max(max_workers, 1)) as executor:
         tasks: dict[Any, str] = {}
         if run_checkpoint:
-            tasks[executor.submit(legacy_sqlite_search, args)] = "legacy_sqlite"
+            tasks[executor.submit(contextvars.copy_context().run, legacy_sqlite_search, args)] = "legacy_sqlite"
         if run_v2:
-            tasks[executor.submit(sqlite_search, args)] = "sqlite_v2"
+            tasks[executor.submit(contextvars.copy_context().run, sqlite_search, args)] = "sqlite_v2"
         if semantic_enabled:
-            tasks[executor.submit(zvec_search, args)] = "zvec"
+            tasks[executor.submit(contextvars.copy_context().run, zvec_search, args)] = "zvec"
+        proj_future = executor.submit(contextvars.copy_context().run, index_projection_health)
         for future in as_completed(tasks):
             backend = tasks[future]
             try:
@@ -2072,6 +2112,10 @@ def run_search(args: argparse.Namespace) -> tuple[list[SearchResult], list[str],
             warnings.extend(task_warnings)
             result_by_backend[backend] = rows
             task_health[backend] = bool(rows or not task_warnings)
+        try:
+            projection_health = proj_future.result()
+        except Exception:  # pragma: no cover
+            projection_health = {"status": "unavailable"}
     legacy_status = str(
         getattr(
             args,
@@ -2144,7 +2188,6 @@ def run_search(args: argparse.Namespace) -> tuple[list[SearchResult], list[str],
         "zvec": str(getattr(args, "_zvec_status", "disabled" if not semantic_enabled else ("ok" if task_health.get("zvec") else "failed"))),
         "rg": "disabled",
     }
-    projection_health = index_projection_health()
     backend_status["index_projection"] = projection_health
     if projection_health["status"] != "ok":
         warnings.append("INDEX_PROJECTION_STALE" if projection_health["status"] == "stale"

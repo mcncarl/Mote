@@ -268,14 +268,14 @@ class OssV22OptimizationTests(unittest.TestCase):
             mock.patch.object(zvec, "assert_runtime_ready", return_value={"ready": True}),
             mock.patch.object(worker, "resolve_model_binding", return_value=("a" * 40, "b" * 64)),
             mock.patch.object(worker, "model_binding_id", return_value="c" * 64),
-            mock.patch.object(zvec, "connect", return_value=fake_conn),
+            mock.patch.object(search, "secure_sqlite_connect", return_value=fake_conn),
             mock.patch.object(zvec, "assert_schema_ready"),
             mock.patch.object(zvec, "assert_index_binding"),
             mock.patch.object(
                 worker,
                 "embed_query",
                 return_value=([0.1, 0.2, 0.3], {"worker_status": "ok", "worker_restart_count": 0}),
-            ),
+            ) as mock_embed_query,
             mock.patch.object(zvec, "ZvecStore", return_value=fake_store),
             mock.patch.object(zvec, "zvec_lock", side_effect=fake_lock),
             mock.patch.object(
@@ -299,6 +299,7 @@ class OssV22OptimizationTests(unittest.TestCase):
             mock.patch.object(search, "connect", return_value=contextlib.nullcontext(object())),
             mock.patch.object(search, "enrich_from_db", side_effect=lambda r, _c: r),
             mock.patch.object(search, "annotate_temporal_from_db", side_effect=lambda r, _c, _d: r),
+            mock.patch.dict(os.environ, {"AGENT_MEMORY_EMBEDDING_WORKER_SOCKET": "/tmp/custom-bench.sock"}),
         ):
             results, warnings = search.zvec_search(args)
 
@@ -307,6 +308,58 @@ class OssV22OptimizationTests(unittest.TestCase):
         self.assertEqual(results[0].rel_path, "项目/a.md")
         self.assertEqual(getattr(args, "_zvec_status"), "ok")
         self.assertEqual(events, ["lock", "open", "search", "close", "unlock"])
+        self.assertEqual(mock_embed_query.call_args.kwargs["socket_base"], Path("/tmp/custom-bench.sock").resolve())
+
+    def test_run_search_verifies_runtime_ready_once_across_parallel_backends(self) -> None:
+        args = argparse.Namespace(
+            query="single ready check",
+            limit=5,
+            ranking_version="hybrid-v2",
+            _shadow_benchmark_bypass=True,
+            no_zvec=False,
+            semantic_mode="auto",
+            no_log=True,
+            force_rg=False,
+            zvec_timeout=5.0,
+            zvec_lock_timeout=2.0,
+            worker_cold_timeout=8.0,
+            worker_warm_timeout=2.0,
+            worker_idle_seconds=600,
+            zvec_max_distance=0.72,
+            candidate_pool_min=64,
+            candidate_pool_factor=16,
+            candidate_pool_scope_min=128,
+            candidate_pool_max=512,
+            rg_timeout=5,
+            track="",
+            memory_type="",
+            project_id="",
+            current_project="",
+            cross_project=False,
+            as_of="2026-12-11",
+            user_id="",
+            agent_id="",
+            agent_scope="",
+            app_id="",
+            session_id="",
+            status="",
+            has_open_loop=False,
+            include_inactive=False,
+            include_supporting=False,
+            include_superseded=False,
+        )
+        with (
+            mock.patch.dict(os.environ, {"MEMORY_ACTOR": "codex"}),
+            mock.patch.object(search, "assert_runtime_ready", return_value={"ready": True}) as mock_ready,
+            mock.patch.object(zvec, "assert_runtime_ready", return_value={"ready": True}) as mock_zvec_ready,
+            mock.patch.object(search, "sqlite_search", side_effect=lambda _a: (search.connect(read_only=True), [])[1] or ([], [])),
+            mock.patch.object(search, "secure_sqlite_connect", return_value=mock.MagicMock()),
+            mock.patch.object(search, "zvec_search", return_value=([], [])),
+            mock.patch.object(search, "index_projection_health", side_effect=lambda: (search.connect(read_only=True) and {"status": "ok"})),
+        ):
+            search.run_search(args)
+        self.assertEqual(mock_ready.call_count, 1)
+        self.assertEqual(mock_zvec_ready.call_count, 0)
 
 
 if __name__ == "__main__":
