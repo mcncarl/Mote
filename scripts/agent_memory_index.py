@@ -1580,29 +1580,75 @@ def _rebuild_supersessions(conn: sqlite3.Connection, indexed_at: str) -> None:
     )
 
 
+def _delete_doc_derived_rows(conn: sqlite3.Connection, raw_path: str) -> None:
+    for table in ("memory_fts", "memory_fts_unicode", "memory_fts_trigram"):
+        conn.execute(f"DELETE FROM {table} WHERE path=?", (raw_path,))
+    conn.execute("DELETE FROM memory_open_loops WHERE path=?", (raw_path,))
+
+
+def _fts_row_parity_holds(conn: sqlite3.Connection, expected_count: int) -> bool:
+    if expected_count <= 0:
+        return False
+    for table in ("memory_fts", "memory_fts_unicode", "memory_fts_trigram"):
+        row_count = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+        distinct_count = int(conn.execute(f"SELECT COUNT(DISTINCT path) FROM {table}").fetchone()[0])
+        if row_count != expected_count or distinct_count != expected_count:
+            return False
+    return True
+
+
 def scan(conn: sqlite3.Connection) -> None:
     # The index is derived state, but its schema is installer-owned. Ordinary
     # scans may refresh rows only; they must never repair tables or columns.
     assert_schema_ready(conn)
     indexed_at = utc_now()
-    conn.execute("DELETE FROM memory_docs")
-    for table in ("memory_fts", "memory_fts_unicode", "memory_fts_trigram"):
-        conn.execute(f"DELETE FROM {table}")
-    conn.execute("DELETE FROM memory_open_loops")
+    files = iter_markdown_files()
+    existing_docs = {
+        str(row[0]): (str(row[1]), str(row[2]), int(row[3] or 0), float(row[4] or 0.0))
+        for row in conn.execute("SELECT path, rel_path, sha256, size_bytes, mtime FROM memory_docs")
+    }
+    if _fts_row_parity_holds(conn, len(existing_docs)):
+        seen_paths = {str(path) for path in files}
+        for stale_path in sorted(existing_docs.keys() - seen_paths):
+            _delete_doc_derived_rows(conn, stale_path)
+            conn.execute("DELETE FROM memory_docs WHERE path=?", (stale_path,))
+        for path in files:
+            raw_path = str(path)
+            rel_path = path.relative_to(VAULT_ROOT).as_posix()
+            stat_info = path.stat()
+            digest = markdown_sha256(path)
+            if existing_docs.get(raw_path) == (rel_path, digest, stat_info.st_size, stat_info.st_mtime):
+                continue
+            if raw_path in existing_docs:
+                _delete_doc_derived_rows(conn, raw_path)
+            doc, open_loops = load_doc(path, indexed_at)
+            upsert_doc(conn, doc)
+            insert_fts(conn, doc)
+            conn.executemany(
+                """
+                INSERT INTO memory_open_loops(path, rel_path, title, kind, item, indexed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                open_loops,
+            )
+    else:
+        conn.execute("DELETE FROM memory_docs")
+        for table in ("memory_fts", "memory_fts_unicode", "memory_fts_trigram"):
+            conn.execute(f"DELETE FROM {table}")
+        conn.execute("DELETE FROM memory_open_loops")
+        for path in files:
+            doc, open_loops = load_doc(path, indexed_at)
+            upsert_doc(conn, doc)
+            insert_fts(conn, doc)
+            conn.executemany(
+                """
+                INSERT INTO memory_open_loops(path, rel_path, title, kind, item, indexed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                open_loops,
+            )
     conn.execute("DELETE FROM memory_supersessions")
     conn.execute("DELETE FROM memory_fact_states")
-    files = iter_markdown_files()
-    for path in files:
-        doc, open_loops = load_doc(path, indexed_at)
-        upsert_doc(conn, doc)
-        insert_fts(conn, doc)
-        conn.executemany(
-            """
-            INSERT INTO memory_open_loops(path, rel_path, title, kind, item, indexed_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            open_loops,
-        )
     _rebuild_supersessions(conn, indexed_at)
     conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("memory_index_last_scan_at", indexed_at))
     conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("memory_index_doc_count", str(len(files))))

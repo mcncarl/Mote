@@ -49,6 +49,7 @@ LOCK_PATH = CONFIG_ROOT / "locks" / "audit.lock"
 # therefore gets at least this long.  install_audit_launchagent's
 # DEFAULT_KICKSTART_TIMEOUT has to cover it.
 INSTALL_VERIFICATION_DOCTOR_TIMEOUT = 420
+DEFAULT_DOCTOR_TIMEOUT = 300
 
 
 def effective_doctor_timeout(
@@ -575,7 +576,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--stale-days", type=int, default=120, help="Forwarded stale threshold for agent_memory_audit.py.")
     parser.add_argument("--open-loop-threshold", type=int, default=4, help="Forwarded open-loop threshold for agent_memory_audit.py.")
     parser.add_argument("--timeout", type=int, default=180, help="Seconds before audit command times out.")
-    parser.add_argument("--doctor-timeout", type=int, default=120, help="Seconds before the read-only Doctor times out.")
+    parser.add_argument("--doctor-timeout", type=int, default=DEFAULT_DOCTOR_TIMEOUT, help="Seconds before the read-only Doctor times out.")
     args = parser.parse_args()
     args.min_interval_days = max(args.min_interval_days, 1)
     args.limit = max(args.limit, 1)

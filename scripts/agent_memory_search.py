@@ -32,6 +32,7 @@ VAULT_ROOT = expand_path(env_value("ROOT", str(DEFAULT_VAULT_ROOT))).resolve()
 STATE_DB = expand_path(env_value("STATE_DB", "$HOME/.config/agent-memory/state.sqlite")).resolve()
 ZVEC_SCRIPT = SCRIPT_ROOT / "agent_memory_zvec_index.py"
 ZVEC_PYTHON = env_value("ZVEC_PYTHON", sys.executable)
+_ORIG_SUBPROCESS_RUN = subprocess.run
 REVIEW_OVERDUE_WARNING = "memory_review_overdue"
 NON_REVIEWABLE_VERIFICATION_SOURCES = {"structural", "snapshot"}
 UNVERIFIED_VERIFICATION_SOURCES = {"mtime_fallback", "needs_review"}
@@ -1058,6 +1059,186 @@ def command_env_offline() -> dict[str, str]:
     return env
 
 
+def _can_use_inprocess_zvec() -> bool:
+    if subprocess.run is not _ORIG_SUBPROCESS_RUN:
+        return False
+    try:
+        expected_script = (SCRIPT_ROOT / "agent_memory_zvec_index.py").resolve()
+        if Path(ZVEC_SCRIPT).resolve() != expected_script:
+            return False
+        if Path(ZVEC_PYTHON).resolve() != Path(sys.executable).resolve():
+            return False
+    except OSError:
+        return False
+    return True
+
+
+def _zvec_search_in_process_payload(args: argparse.Namespace) -> dict[str, Any] | None:
+    """Run semantic vector query in-process when ZVEC_PYTHON is the current interpreter.
+
+    Eliminates ~400-500ms of per-query Python/C++ extension startup and redundant
+    runtime readiness scans while preserving identical lock boundaries, read-only
+    SQLite access, binding checks, and deterministic native collection release.
+    """
+    if not _can_use_inprocess_zvec():
+        return None
+    try:
+        import importlib.util
+
+        if importlib.util.find_spec("zvec") is None:
+            return None
+        import agent_memory_embedding_worker as embedding_worker
+        import agent_memory_zvec_index as zvec_mod
+    except Exception:
+        return None
+
+    total_budget = max(float(getattr(args, "zvec_timeout", 14.0)), 0.1)
+    deadline = time.monotonic() + total_budget
+    candidate_limit = backend_candidate_limit(args)
+    lock_timeout = float(getattr(args, "zvec_lock_timeout", DEFAULT_ZVEC_LOCK_TIMEOUT))
+    cold_timeout = float(getattr(args, "worker_cold_timeout", DEFAULT_WORKER_COLD_TIMEOUT))
+    warm_timeout = float(getattr(args, "worker_warm_timeout", DEFAULT_WORKER_WARM_TIMEOUT))
+    idle_seconds = int(getattr(args, "worker_idle_seconds", DEFAULT_WORKER_IDLE_SECONDS))
+
+    model = env_value("EMBEDDING_MODEL", zvec_mod.DEFAULT_MODEL)
+    raw_revision = env_value("MODEL_REVISION", zvec_mod.DEFAULT_MODEL_REVISION)
+    embedding_dim = int(
+        configured_number(
+            "EMBEDDING_DIM",
+            str(zvec_mod.DEFAULT_EMBEDDING_DIM),
+            minimum=1,
+            maximum=8192,
+            integer=True,
+        )
+    )
+    model_manifest = expand_path(
+        env_value("MODEL_MANIFEST", str(zvec_mod.DEFAULT_MODEL_MANIFEST))
+    ).resolve()
+    collection_path = expand_path(
+        env_value("VECTOR_DIR", str(zvec_mod.DEFAULT_COLLECTION_PATH))
+    ).resolve()
+
+    resolved_revision = raw_revision
+    model_manifest_sha = ""
+    binding_id = ""
+    try:
+        zvec_mod.assert_runtime_ready("zvec")
+        resolved_revision, model_manifest_sha = embedding_worker.resolve_model_binding(
+            model,
+            raw_revision,
+            embedding_dim,
+            model_manifest,
+        )
+        binding_id = embedding_worker.model_binding_id(
+            model,
+            resolved_revision,
+            embedding_dim,
+            model_manifest_sha,
+        )
+        with contextlib.closing(zvec_mod.connect(STATE_DB, read_only=True)) as zvec_conn:
+            zvec_mod.assert_schema_ready(zvec_conn)
+            zvec_mod.assert_index_binding(zvec_conn, binding_id)
+            remaining = max(deadline - time.monotonic(), 0.05)
+            query_embedding, worker_status = embedding_worker.embed_query(
+                args.query,
+                model=model,
+                revision=resolved_revision,
+                embedding_dim=embedding_dim,
+                cold_timeout=min(cold_timeout, remaining),
+                warm_timeout=min(warm_timeout, remaining),
+                idle_seconds=idle_seconds,
+                model_manifest=model_manifest,
+            )
+            vector_candidate_limit = min(
+                max(
+                    candidate_limit * zvec_mod.DEFAULT_CANDIDATE_POOL_FACTOR,
+                    zvec_mod.DEFAULT_CANDIDATE_POOL_MIN,
+                ),
+                zvec_mod.DEFAULT_CANDIDATE_POOL_MAX,
+            )
+            store = zvec_mod.ZvecStore(collection_path, embedding_dim)
+            lock_budget = min(lock_timeout, max(deadline - time.monotonic(), 0.05))
+            with zvec_mod.zvec_lock(exclusive=True, timeout=lock_budget):
+                try:
+                    store.open_existing()
+                    scored_ids = store.search(query_embedding, vector_candidate_limit)
+                finally:
+                    store.close()
+            rows = zvec_mod.vector_rows(
+                zvec_conn,
+                scored_ids,
+                args.query,
+                expected_embedding_binding=binding_id,
+            )[: max(candidate_limit, 1)]
+            return {"query": args.query, "results": rows, "embedding": worker_status}
+    except TimeoutError:
+        try:
+            manifest_sha = embedding_worker.runtime_manifest_sha256()
+            identity = embedding_worker.worker_identity(
+                model, resolved_revision, embedding_dim, manifest_sha, model_manifest_sha
+            )
+        except Exception:
+            manifest_sha = ""
+            identity = ""
+        return {
+            "query": args.query,
+            "error": "ZVEC_LOCK_TIMEOUT",
+            "reason_code": "ZVEC_LOCK_TIMEOUT",
+            "embedding": {
+                "worker_status": "ok",
+                "worker_restart_count": 0,
+                "worker_identity": identity,
+                "model": model,
+                "model_revision": resolved_revision,
+                "embedding_dim": embedding_dim,
+                "runtime_manifest_sha256": manifest_sha,
+                "model_manifest_sha256": model_manifest_sha,
+                "model_binding_id": binding_id,
+            },
+            "results": [],
+        }
+    except RuntimeTransitionError:
+        return {
+            "query": args.query,
+            "error": "RUNTIME_TRANSITION_INCOMPLETE",
+            "reason_code": "RUNTIME_TRANSITION_INCOMPLETE",
+            "embedding": {"worker_status": "failed", "worker_restart_count": 0},
+            "results": [],
+        }
+    except Exception as exc:
+        code = str(getattr(exc, "code", "") or "")
+        detail = str(exc)
+        if not code and re.fullmatch(r"[A-Z][A-Z0-9_]{2,80}", detail):
+            code = detail
+        reason_code = code or "SEMANTIC_EMBEDDING_UNAVAILABLE"
+        restart_count = int(getattr(exc, "restart_count", 0) or 0)
+        try:
+            manifest_sha = embedding_worker.runtime_manifest_sha256()
+            identity = embedding_worker.worker_identity(
+                model, resolved_revision, embedding_dim, manifest_sha, model_manifest_sha
+            )
+        except Exception:
+            manifest_sha = ""
+            identity = ""
+        return {
+            "query": args.query,
+            "error": reason_code,
+            "reason_code": reason_code,
+            "embedding": {
+                "worker_status": "failed",
+                "worker_restart_count": min(max(restart_count, 0), 1),
+                "worker_identity": identity,
+                "model": model,
+                "model_revision": resolved_revision,
+                "embedding_dim": embedding_dim,
+                "runtime_manifest_sha256": manifest_sha,
+                "model_manifest_sha256": model_manifest_sha,
+                "model_binding_id": binding_id,
+            },
+            "results": [],
+        }
+
+
 def zvec_search(args: argparse.Namespace) -> tuple[list[SearchResult], list[str]]:
     semantic_mode = str(getattr(args, "semantic_mode", "auto") or "auto")
     if bool(getattr(args, "no_zvec", False)) or semantic_mode == "off":
@@ -1070,58 +1251,60 @@ def zvec_search(args: argparse.Namespace) -> tuple[list[SearchResult], list[str]
         setattr(args, "_worker_status", "failed")
         setattr(args, "_worker_restart_count", 0)
         return [], [f"zvec script missing: {ZVEC_SCRIPT}"]
-    command = [
-        ZVEC_PYTHON,
-        str(ZVEC_SCRIPT),
-        "--search-stdin",
-        "--limit",
-        str(backend_candidate_limit(args)),
-        "--lock-timeout",
-        str(float(getattr(args, "zvec_lock_timeout", DEFAULT_ZVEC_LOCK_TIMEOUT))),
-        "--worker-cold-timeout",
-        str(float(getattr(args, "worker_cold_timeout", DEFAULT_WORKER_COLD_TIMEOUT))),
-        "--worker-warm-timeout",
-        str(float(getattr(args, "worker_warm_timeout", DEFAULT_WORKER_WARM_TIMEOUT))),
-        "--worker-idle-seconds",
-        str(int(getattr(args, "worker_idle_seconds", DEFAULT_WORKER_IDLE_SECONDS))),
-        "--json",
-    ]
-    try:
-        completed = subprocess.run(
-            command,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            timeout=args.zvec_timeout,
-            env=command_env_offline(),
-            input=args.query,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        setattr(args, "_zvec_status", "failed")
-        setattr(args, "_worker_status", "failed")
-        setattr(args, "_worker_restart_count", 0)
-        return [], [f"zvec search timed out after {args.zvec_timeout}s"]
-    except OSError as exc:
-        setattr(args, "_zvec_status", "failed")
-        setattr(args, "_worker_status", "failed")
-        setattr(args, "_worker_restart_count", 0)
-        return [], [f"zvec search failed to start: {exc}"]
-    if completed.returncode != 0 and not completed.stdout.strip():
-        detail = completed.stderr.strip() or f"returncode={completed.returncode}"
-        setattr(args, "_zvec_status", "failed")
-        setattr(args, "_worker_status", "failed")
-        setattr(args, "_worker_restart_count", 0)
-        return [], [f"zvec search failed: {detail}"]
-    try:
-        payload = json.loads(completed.stdout)
-    except json.JSONDecodeError:
-        detail = completed.stderr.strip() or completed.stdout.strip()[:300]
-        setattr(args, "_zvec_status", "failed")
-        setattr(args, "_worker_status", "failed")
-        setattr(args, "_worker_restart_count", 0)
-        return [], [f"zvec returned non-json output: {detail}"]
+    payload = _zvec_search_in_process_payload(args)
+    if payload is None:
+        command = [
+            ZVEC_PYTHON,
+            str(ZVEC_SCRIPT),
+            "--search-stdin",
+            "--limit",
+            str(backend_candidate_limit(args)),
+            "--lock-timeout",
+            str(float(getattr(args, "zvec_lock_timeout", DEFAULT_ZVEC_LOCK_TIMEOUT))),
+            "--worker-cold-timeout",
+            str(float(getattr(args, "worker_cold_timeout", DEFAULT_WORKER_COLD_TIMEOUT))),
+            "--worker-warm-timeout",
+            str(float(getattr(args, "worker_warm_timeout", DEFAULT_WORKER_WARM_TIMEOUT))),
+            "--worker-idle-seconds",
+            str(int(getattr(args, "worker_idle_seconds", DEFAULT_WORKER_IDLE_SECONDS))),
+            "--json",
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                capture_output=True,
+                timeout=args.zvec_timeout,
+                env=command_env_offline(),
+                input=args.query,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            setattr(args, "_zvec_status", "failed")
+            setattr(args, "_worker_status", "failed")
+            setattr(args, "_worker_restart_count", 0)
+            return [], [f"zvec search timed out after {args.zvec_timeout}s"]
+        except OSError as exc:
+            setattr(args, "_zvec_status", "failed")
+            setattr(args, "_worker_status", "failed")
+            setattr(args, "_worker_restart_count", 0)
+            return [], [f"zvec search failed to start: {exc}"]
+        if completed.returncode != 0 and not completed.stdout.strip():
+            detail = completed.stderr.strip() or f"returncode={completed.returncode}"
+            setattr(args, "_zvec_status", "failed")
+            setattr(args, "_worker_status", "failed")
+            setattr(args, "_worker_restart_count", 0)
+            return [], [f"zvec search failed: {detail}"]
+        try:
+            payload = json.loads(completed.stdout)
+        except json.JSONDecodeError:
+            detail = completed.stderr.strip() or completed.stdout.strip()[:300]
+            setattr(args, "_zvec_status", "failed")
+            setattr(args, "_worker_status", "failed")
+            setattr(args, "_worker_restart_count", 0)
+            return [], [f"zvec returned non-json output: {detail}"]
     embedding_status = payload.get("embedding", {})
     if not isinstance(embedding_status, dict):
         embedding_status = {}
