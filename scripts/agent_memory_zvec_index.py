@@ -1436,6 +1436,12 @@ def parse_args() -> argparse.Namespace:
     if args.search_stdin:
         if args.search:
             parser.error("--search-stdin cannot be combined with --search")
+        try:
+            interactive = bool(sys.stdin is not None and sys.stdin.isatty())
+        except (AttributeError, ValueError, OSError):
+            interactive = False
+        if interactive:
+            parser.error("--search-stdin reads the query from standard input; pipe it in, e.g. printf '%s' '<query>' | memoryctl ...")
         payload = sys.stdin.buffer.read(64 * 1024 + 1)
         if len(payload) > 64 * 1024:
             parser.error("stdin query is too large")

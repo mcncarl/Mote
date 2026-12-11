@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import agent_memory_hosts as agent_hosts
 from agent_memory_env import RuntimeTransitionError, assert_runtime_ready, env_value, expand_path
 from agent_memory_generated_index_capability import (
     GeneratedIndexCapabilityError,
@@ -776,8 +777,28 @@ def extract_open_loops(path: Path, title: str, rel_path: str, text: str, indexed
     return records
 
 
+UNRECOGNIZED_AGENT_SCOPE = "unrecognized"
+
+
+def normalized_agent_scope(value: object) -> str:
+    """Normalize ``agent_scope`` the way Canonical Retrieve does.
+
+    Case and width variants (``Codex``, full-width letters) map to the known
+    scope.  An unknown value becomes a sentinel that matches no Agent scope;
+    it never falls back to ``shared`` (audit run-1, 4.3).
+    """
+
+    normalized = unicodedata.normalize("NFKC", as_text(value, "shared")).strip().casefold()
+    if not normalized:
+        return "shared"
+    return normalized if normalized in agent_hosts.AGENT_SCOPES else UNRECOGNIZED_AGENT_SCOPE
+
+
 def load_doc(path: Path, indexed_at: str) -> tuple[MemoryDoc, list[tuple[str, str, str, str, str, str]]]:
-    text = read_markdown_text(path)
+    raw_text = read_markdown_text(path)
+    # A UTF-8 BOM would hide the whole frontmatter; the content hash still
+    # covers the exact file text.
+    text = raw_text.removeprefix("\ufeff")
     meta = parse_frontmatter(text)
     stat = path.stat()
     rel_path = path.relative_to(VAULT_ROOT).as_posix()
@@ -811,7 +832,7 @@ def load_doc(path: Path, indexed_at: str) -> tuple[MemoryDoc, list[tuple[str, st
             rel_path=rel_path,
             memory_id=memory_id,
             memory_id_source=memory_id_source,
-            sha256=sha256_text(text),
+            sha256=sha256_text(raw_text),
             title=title,
             memory_type=memory_type,
             track=track,
@@ -819,9 +840,7 @@ def load_doc(path: Path, indexed_at: str) -> tuple[MemoryDoc, list[tuple[str, st
             app_id=as_text(meta.get("app_id"), DEFAULT_APP_ID),
             user_id=as_text(meta.get("user_id"), DEFAULT_USER_ID),
             agent_id=as_text(meta.get("agent_id"), DEFAULT_AGENT_ID),
-            agent_scope=as_text(meta.get("agent_scope"), "shared")
-            if as_text(meta.get("agent_scope"), "shared") in {"shared", "codex", "claude"}
-            else "shared",
+            agent_scope=normalized_agent_scope(meta.get("agent_scope")),
             session_id=as_text(meta.get("session_id")),
             status=status,
             sensitivity=as_text(meta.get("sensitivity"), "private" if track == "user" else "normal"),
@@ -1917,7 +1936,7 @@ def generated_index_markdown(conn: sqlite3.Connection) -> str:
     ).fetchall()
     lines = [
         GENERATED_INDEX_MARKER,
-        "# Claude Code、Codex 与 Ailu 共享记忆索引",
+        "# Claude Code、Codex 与 Antigravity 共享记忆索引",
         "",
         "本文件由 Agent Memory Runtime 根据 Markdown/frontmatter 自动生成。请修改对应记忆文件，不要直接编辑本文件。",
     ]

@@ -34,7 +34,7 @@ Private Markdown vault (source of truth)
                          │
                  ┌───────┴───────┐
                  │               │               │
-             Claude Code        Codex           Ailu
+             Claude Code        Codex        Antigravity
 ```
 
 The repository is organized around a small set of auditable components:
@@ -87,8 +87,8 @@ JSON file when requested, then pass new, non-existing `--config-backup` and
 `--state-backup` paths plus `--disposition-file`. When the plan reports an
 existing audit ledger, also pass a new, non-existing `--audit-backup`; both
 SQLite backups are online snapshots and are never overwritten. To install lifecycle hooks,
-replace `--no-host-hooks` with `--host codex` and/or `--host claude`, and pass a
-new `--hook-backup-dir`. On macOS every apply also requires a separate, unused
+replace `--no-host-hooks` with any of `--host codex`, `--host claude`, and
+`--host antigravity`, and pass a new `--hook-backup-dir`. On macOS every apply also requires a separate, unused
 `--launchagent-backup-dir`. Any failed stage leaves the runtime non-ready.
 
 The entry point recognizes only two unambiguous modes: both private TOML and
@@ -161,7 +161,8 @@ Keep one Markdown vault, one Git baseline, one SQLite database, one optional Zve
 - Codex reads the vault's shared `AGENTS.md`.
 - Claude Code imports the same file from `CLAUDE.md` with `@/absolute/path/to/AGENTS.md`.
 - Claude Code's native auto-memory should remain separate from the formal vault.
-- All hosts call `memoryctl` with their own actor and session identity. Supported automatic writers are exactly `codex`, `claude`, and `ailu`; unknown actors are rejected.
+- All hosts call `memoryctl` with their own actor and session identity. Supported automatic writers are exactly `codex`, `claude`, and `antigravity`; unknown actors are rejected.
+- Google Antigravity is the third interactive host. Its session is the conversation id that Antigravity exports to `run_command` children as `ANTIGRAVITY_CONVERSATION_ID` and sends to hooks as `conversationId`; `install-host-hooks --host antigravity` installs a dedicated `~/.gemini/config/plugins/agent-memory/` plugin with one Stop route. See [docs/automation.md](docs/automation.md#antigravity).
 
 ```bash
 scripts/memoryctl --actor codex search "project status" --limit 5
@@ -207,15 +208,15 @@ scripts/memoryctl --actor codex retrieve --view section \
   --section-id s0002 --expected-sha256 '<outline-sha256>' --json
 ```
 
-Task observability is enabled for v4 installs and stores only one-way task/memory references, controlled labels, counters, and timestamps. Canonical retrieve automatically records the opened `memory_id` plus current content hash; it never stores query text, excerpts, answers, URLs, or raw session IDs. Every candidate must be declared `adopted`, `reference_only`, or `rejected`; tool observations, agent declarations, human labels, and independent-model labels remain separate in reports.
+Task observability is enabled for v4 installs and stores only one-way task/memory references, controlled labels, counters, and timestamps. Canonical retrieve automatically records the opened `memory_id` plus current content hash; it never stores query text, excerpts, answers, URLs, or raw session IDs. Objective retrieval does not prove adoption. Declare actual adoption against the opened version, and use `reference_only` or `rejected` only when that use is known; uncertain use remains `unknown`. `memoryctl --actor codex observe pending --json` provides a read-only, paginated current-task inventory, including in-flight candidates. Missing ordinary dispositions produce a best-effort non-blocking Stop notice and a Doctor warning, not a blanket task-completion gate. Existing stale-adoption, privacy, ledger, denominator and unfinished-write protections remain strict. Business completion is separate from usage-evidence completeness: historical gaps and the existing Shadow acceptance requirements are not cleared or relaxed. Tool observations, agent declarations, human labels, and independent-model labels remain separate in reports.
 
-Hybrid v2, stale-adoption enforcement, and the explicit temporal/risk-metadata gate use a manifest/config-bound seven-day gate. Start it with `memoryctl --actor migration shadow start --benchmark-file <runtime>/benchmarks/private-quality.json`, run that same complete private dataset through the three-pass production quality benchmark with `memoryctl --actor migration retrieval-benchmark --benchmark-file <runtime>/benchmarks/private-quality.json --runs 3 --attest-success` (attestation rejects `--case-id`), and prove the stale-adoption lifecycle with `memoryctl --actor migration shadow canary`. Shadow start pins the private dataset digest and complete required-case-set digest before day one; later evidence from a substituted fixture is rejected. If corpus governance reveals a real shadow failure, never edit or resolve the old evidence in place: after remediation, use `memoryctl --actor migration shadow restart --benchmark-file <same-private-dataset> --supersede-epoch <current-epoch-attestation-sha256>`. Restart appends an immutable child epoch, preserves the full parent chain, and resets the benchmark, canary, real-task denominator, and seven-day clock. The dataset must contain at least five required cases with `required_at <= 5`, including the mandatory automatic-closeout query. `memoryctl --actor migration shadow status` requires seven full days, at least one real Search/Retrieve task after excluding benchmark/canary/synthetic traffic, zero required-case regressions or metadata would-blocks, zero raw-query/path leakage, zero missing task denominators, and no consecutive semantic failures or Worker crash loop. Missing, invalid, and downgraded risk declarations are observed with stable `METADATA_RISK_CLASS_*` reason codes. Only `memoryctl --actor migration shadow cutover --config-backup <new-private-path>` can atomically activate `ranking_version = "hybrid-v2"`, `stale_adoption_enforcement = "enforce"`, and `metadata_enforcement = "enforce"`; a CLI flag or config edit alone cannot bypass the gate. Evidence files contain hashes, controlled metrics, and timestamps only.
+Hybrid v2, stale-adoption enforcement, and the explicit temporal/risk-metadata gate use a manifest/config-bound seven-day gate. Start it with `memoryctl --actor migration shadow start --benchmark-file <runtime>/benchmarks/private-quality.json`, run that same complete private dataset through the three-pass production quality benchmark with `memoryctl --actor migration retrieval-benchmark --benchmark-file <runtime>/benchmarks/private-quality.json --runs 3 --attest-success` (attestation rejects `--case-id`), and prove the stale-adoption lifecycle with `memoryctl --actor migration shadow canary`. Shadow start pins the private dataset digest and complete required-case-set digest before day one; later evidence from a substituted fixture is rejected. If corpus governance reveals a real shadow failure, never edit or resolve the old evidence in place: after remediation, use `memoryctl --actor migration shadow restart --benchmark-file <same-private-dataset> --supersede-epoch <current-epoch-attestation-sha256>`. Restart appends an immutable child epoch, preserves the full parent chain, and resets the benchmark, canary, real-task denominator, and seven-day clock. The dataset must contain at least five required cases with `required_at <= 5`, including the mandatory automatic-closeout query. `memoryctl --actor migration shadow status` requires seven full days, at least one real Search/Retrieve task after excluding benchmark/canary/synthetic traffic, zero required-case regressions or metadata would-blocks, zero raw-query/path leakage, zero missing task denominators, and no consecutive semantic failures or Worker crash loop. Missing, invalid, and downgraded risk declarations are observed with stable `METADATA_RISK_CLASS_*` reason codes. Only `memoryctl --actor migration shadow cutover --config-backup <new-private-path>` can atomically activate `ranking_version = "hybrid-v2"`, `stale_adoption_enforcement = "enforce"`, and `metadata_enforcement = "enforce"`; a CLI flag or config edit alone cannot bypass the gate. Evidence files contain hashes, controlled metrics, and timestamps only. A cutover is bound to its Runtime: before upgrading, roll it back with `memoryctl --actor migration shadow rollback --config-backup <new-private-path>` (the installer refuses to upgrade under an active cutover), then either start a new seven-day period or, when the ranking-core files are byte-identical, re-bind the earlier gate with `retrieval-benchmark ... --attest-carryforward` and `shadow carryforward`; see `docs/architecture.md`.
 
 ## Safe writes and closeout
 
 Write Gateway v2 protects the entire formal Markdown vault. Automatic writers never edit first and add a claim later. The only normal sequence is `read-target` → `prepare` → exact authorization → `apply`. Prepare performs source safety and reconciliation, acquires the target lease, and returns a monotonic fencing token without changing Markdown. Apply verifies the session, actor, scope, Git base, target bytes, proposal hashes, live lease, and fencing token before a conditional file replacement. Closeout rechecks those facts and atomically records the Git-bound receipt, file observation, claim completion, and terminal intent. Runtime 2.1 adds session-scoped, side-effect-free `status`/`list` recovery queries and replays the original receipt for terminal apply/cancel requests.
 
-Root governance files (`AGENTS.md`, `README.md`, and `STRUCTURE.md`) use the same gateway without frontmatter and are writable only by Codex or Claude under the `agent-memory` governance scope. `INDEX.md` is the exception: it is a generated, read-only projection of every governed Markdown document and may change only inside the same closeout/Git transaction as its source change. Direct Gateway or editor writes return `GENERATED_FILE_READ_ONLY`; Doctor requires both missing and broken entries to be zero. Ailu uses `app_id=ailu` and must provide one actual project ID or `global`; global writes are limited to `用户记忆/`, and Ailu cannot write root governance.
+Root governance files (`AGENTS.md`, `README.md`, and `STRUCTURE.md`) use the same gateway without frontmatter and are writable only by an interactive host (Codex, Claude, or Antigravity) under the `agent-memory` governance scope. `INDEX.md` is the exception: it is a generated, read-only projection of every governed Markdown document and may change only inside the same closeout/Git transaction as its source change. Direct Gateway or editor writes return `GENERATED_FILE_READ_ONLY`; Doctor requires both missing and broken entries to be zero.
 
 Every active project, workflow, or decision write declares `risk_class` as
 exactly `ordinary` or `action_sensitive`. A declaration cannot lower the
@@ -232,11 +233,10 @@ similarity never creates a supersession edge.
 
 Status changes also use Write Gateway v2 with `operation=status_transition`.
 Codex and Claude may move `active` to `pending_verification`, `outdated`, or
-`archived`; reactivation requires new verification evidence. Ailu cannot
-perform status transitions. To decode a stable failure without relying on an
+`archived`; reactivation requires new verification evidence. To decode a stable failure without relying on an
 old low-level recipe, run `memoryctl --actor codex explain <reason_code> --json`.
 
-For an existing manual or Obsidian edit, either re-read and prepare a new proposal against the current bytes, or have Codex/Claude explicitly adopt the exact dirty bytes with `adopt_external: true` and a user-bound confirmation. Adoption still runs safety, reconciliation, lease/fence checks, CAS, Git, and closeout; it is not a direct-edit bypass. Ailu does not automatically adopt external edits. See [Write Gateway v2](./docs/write-gateway-v2.md).
+For an existing manual or Obsidian edit, either re-read and prepare a new proposal against the current bytes, or have a host explicitly adopt the exact dirty bytes with `adopt_external: true` and a user-bound confirmation. Adoption still runs safety, reconciliation, lease/fence checks, CAS, Git, and closeout; it is not a direct-edit bypass. See [Write Gateway v2](./docs/write-gateway-v2.md).
 
 This is designed as a strong accidental-misuse boundary for local agents. It is not a security boundary against malicious software that already controls the local user account.
 
