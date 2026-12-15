@@ -1,34 +1,33 @@
-# Agent Memory Vault：Claude Code、Codex 与 Antigravity 共享记忆层
+# Mote
 
-[English](./README.md) | **简体中文**
+**Claude Code、Codex 和 Antigravity 共用的项目记忆库。**
 
-这是一个可由 Claude Code、Codex 与 Antigravity 共用的长期记忆库模板。它把普通 Markdown 文件当作唯一长期事实源，用 SQLite 建全库索引，并用路径租约、单调 fencing token、CAS、Git 回执和 closeout 解决同文件并发写入。需要语义检索时，也可以额外启用本地 EmbeddingGemma + Zvec 向量旁路。
+[English](./README.md) | **简体中文** · [快速开始](#快速开始) · [核心结构](#核心结构) · [隐私说明](./docs/privacy.md)
 
-这个仓库只包含模板、脚本和假示例，不应该包含你的真实记忆、真实路径、API key、私人项目名或聊天原文。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 
-所有运行入口都使用平台中立命名：配置使用 `AGENT_MEMORY_*`，脚本使用 `agent_memory_*`，统一命令为 `memoryctl`。仓库不提供旧名称兼容脚本或环境变量回退。
+换个工具，也能接着上次的决定往下做。Mote 把项目决策、个人偏好和工作进度保存在本地的 Markdown 文件里，用任意编辑器就能查看。
+
+> **“演出从 10 月 16 日改到 10 月 17 日。”**
+>
+> 你让 Codex 记下改期的决定。后来用 Claude Code 改票面，它可以查到新日期。再用 Antigravity 更新场馆大屏上的排期时，也能对照同一份记录。
 
 ## 它解决什么问题
 
-- 让 Claude Code 与 Codex 每次开始重要任务时，读取同一份相关长期记忆。
-- 让每次任务结束时，把稳定事实、项目状态、工作流和 Agent 经验沉淀到 Markdown。
-- 让 Markdown 仍然是源文件，SQLite 只做索引和搜索，Obsidian 只是可选的查看和编辑方式。
-- 可选增加向量检索：只记得大概意思时，用 embedding + Zvec 找到相关 Markdown，再回读原文。
-- 把真实信息留在本地私有 vault，模板只提供结构和方法。
+- **接着上次的进度做。** 用 SQLite 全文搜索找到相关段落，再回到 Markdown 核对原文。需要按意思查找时，可以启用 EmbeddingGemma 和 Zvec，在本机做语义检索。
+- **看清每次修改。** Git 保留每篇笔记的修改历史，你可以查看差异，也可以恢复到之前的版本。
+- **避免并发覆盖。** 写入前，Mote 会检查笔记是否仍是这个 Agent 读到的版本。每次成功写入都有回执。
 
-## 是否必须安装 Obsidian？
-
-不必须。
-
-这个项目本质上是一个 Markdown 文件夹 + SQLite 索引脚本。你可以直接用 Codex、VS Code 或任意文本编辑器管理它。
-
-如果你想用更舒服的笔记界面查看、编辑和搜索这些 Markdown 文件，可以安装 Obsidian，然后把生成出来的记忆库文件夹作为一个 Obsidian vault 打开。
+私人记忆库与这个公开仓库分开存放。仓库提供脚本、模板和虚构示例。想用 Obsidian 时，直接打开本地记忆库目录即可。
 
 ## 核心结构
 
+配置使用 `AGENT_MEMORY_*`，脚本使用 `agent_memory_*`，统一命令为 `memoryctl`。仓库不提供旧名称兼容脚本或环境变量回退。
+
 ```text
 templates/vault/
-  AGENTS.md              # 两端共享的读取和写入规则
+  AGENTS.md              # 三端共享的读取和写入规则
   INDEX.md               # 记忆路由索引
   用户记忆/              # 用户偏好、边界、长期画像
   项目/                  # 项目级状态和结论
@@ -61,7 +60,7 @@ scripts/
   agent_memory_stop_hook.py
                           # 可选 Stop 自动 closeout；不接管周审计
   install_runtime.py     # 把当前 Git 版本安装为可校验的本机 Runtime
-  memoryctl               # Claude/Codex 共用的平台中立命令入口
+  memoryctl               # 三端共用的命令入口
   agent_memory_zvec_index.py
   agent_memory_retrieval_benchmark.py
   agent_memory_decision_outcomes.py
@@ -70,6 +69,13 @@ scripts/
 ```
 
 ## 快速开始
+
+请先安装 Python 3.10+ 和 Git。克隆源码后，在仓库根目录执行后续命令。请把私人记忆库放在仓库之外的独立目录里。
+
+```bash
+git clone https://github.com/mcncarl/Mote.git
+cd Mote
+```
 
 macOS/Linux 推荐先只读 plan，再显式一次 apply；宿主 Hook 必须明确选择。下面示例明确不安装 Hook：
 
@@ -101,8 +107,6 @@ ready 后，要求 Vault 内全部 Markdown clean 且与 HEAD 精确绑定，再
 `bootstrap.py` 序列仅适用于 fresh，不能用于升级：
 
 ```bash
-git clone https://github.com/mcncarl/agent-memory-vault.git
-cd agent-memory-vault
 python3 scripts/install_runtime.py --config-root "$HOME/.config/agent-memory"
 test ! -e "$HOME/.config/agent-memory/config/agent-memory.toml" && \
   cp config/agent-memory.example.toml "$HOME/.config/agent-memory/config/agent-memory.toml"

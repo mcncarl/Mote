@@ -1,26 +1,25 @@
-# Agent Memory Vault: Shared Memory for Claude Code and Codex
+# Mote
 
-**English** | [简体中文](./README.zh-CN.md)
+**Shared project memory for Claude Code, Codex, and Antigravity.**
+
+**English** | [简体中文](./README.zh-CN.md) · [Quick start](#quick-start) · [How it works](#design) · [Privacy](./docs/privacy.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 
-Agent Memory Vault is a local-first, Git-backed long-term memory system that Claude Code and Codex can safely share. Markdown remains the source of truth; SQLite provides structured and full-text retrieval; optional EmbeddingGemma + Zvec adds local semantic search.
+A decision you make in one session can guide the next, even when you switch tools. Mote keeps project decisions, preferences, and progress in a local folder of Markdown files you can read in any editor.
 
-The repository contains only reusable templates, scripts, and fictional examples. Your real memories, paths, credentials, project names, and conversation content stay in your private local vault.
+> **“The show has moved from October 16 to October 17.”**
+>
+> Ask Codex to record the new date. When you revise the tickets in Claude Code, it can look up that decision. When you update the schedule on the venue screens in Antigravity, it can check the same note.
 
 ## Why it exists
 
-AI coding agents are useful inside one session, but durable collaboration needs more than chat history. This project provides a verifiable memory lifecycle:
+- **Pick up where you left off.** Search the vault with SQLite full-text search, then read the relevant passage in the original Markdown. Optional local semantic search uses EmbeddingGemma and Zvec.
+- **See what changed.** Git tracks the history of each note. You can inspect the diff or restore an earlier version.
+- **Keep concurrent edits separate.** Mote checks that a note still matches the version an agent read before accepting its update. Each successful write leaves a receipt.
 
-- Start important work by retrieving only the relevant long-term context.
-- Preserve stable facts, decisions, workflows, project state, and agent lessons as readable Markdown.
-- Let Claude Code and Codex use one vault, one Git history, and one retrieval index.
-- Prevent sessions from accidentally committing each other's changes with session-scoped claims.
-- Validate high-impact writes with source checks, content-bound intents, approvals, and immutable receipts.
-- Keep every derived store rebuildable from Markdown.
-
-Obsidian is optional. The vault is an ordinary Markdown directory and works with any editor.
+Your private vault lives separately from this public repository. The repository ships scripts, templates, and fictional examples. Obsidian is optional.
 
 ## Design
 
@@ -30,11 +29,11 @@ Private Markdown vault (source of truth)
               ├── Git history and rollback
               ├── SQLite metadata + FTS search
               ├── optional EmbeddingGemma + Zvec semantic search
-              └── session claims, write intents, closeout, and audit
-                         │
-                 ┌───────┴───────┐
-                 │               │               │
-             Claude Code        Codex        Antigravity
+              ├── session claims, write intents, closeout, and audit
+              │
+              ├───────────────┬───────────────┐
+              │               │               │
+         Claude Code        Codex        Antigravity
 ```
 
 The repository is organized around a small set of auditable components:
@@ -42,7 +41,7 @@ The repository is organized around a small set of auditable components:
 ```text
 templates/vault/                 reusable private-vault template
 scripts/bootstrap.py            create a local vault and Git baseline
-scripts/memoryctl               shared CLI for Claude Code and Codex
+scripts/memoryctl               shared CLI for all three agents
 scripts/agent_memory_index.py   SQLite index and full-text search
 scripts/agent_memory_search.py  unified keyword + optional vector search
 scripts/agent_memory_retrieve.py
@@ -62,7 +61,12 @@ See [Architecture](./docs/architecture.md), [Privacy](./docs/privacy.md), and [A
 
 ## Quick start
 
-Requirements: Python 3.10+ and Git.
+You'll need Python 3.10+ and Git. Clone the source and run the commands below from the repository root. Keep your private vault in a separate directory.
+
+```bash
+git clone https://github.com/mcncarl/Mote.git
+cd Mote
+```
 
 The recommended macOS/Linux entry point is read-only planning followed by one
 explicit apply. Choose host hooks explicitly; this example intentionally uses
@@ -108,8 +112,6 @@ only. Upgrade operators should use `install-posix.py`; do not run `bootstrap.py`
 against an existing Vault:
 
 ```bash
-git clone https://github.com/mcncarl/agent-memory-vault.git
-cd agent-memory-vault
 python3 scripts/install_runtime.py --config-root "$HOME/.config/agent-memory"
 test ! -e "$HOME/.config/agent-memory/config/agent-memory.toml" && \
   cp config/agent-memory.example.toml "$HOME/.config/agent-memory/config/agent-memory.toml"
@@ -154,7 +156,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-windows.ps
 
 The installer accepts paths containing spaces or non-ASCII characters, creates a private virtual environment, installs a verifiable runtime, initializes the vault and indexes, and runs the built-in checks. See the complete [Windows guide](./docs/windows.md).
 
-## Share one vault between Claude Code and Codex
+## Share one vault across Claude Code, Codex, and Antigravity
 
 Keep one Markdown vault, one Git baseline, one SQLite database, one optional Zvec index, and one audit schedule. Each host needs only a thin adapter:
 
@@ -307,7 +309,7 @@ An upgrade that does not preserve an already verified identical bundle remains i
 
 ## Project status
 
-Agent Memory Vault is actively maintained. For every pull request and push to `main`, GitHub Actions runs the isolated Python tests, which cover the shared logic and the cross-platform static checks, on Ubuntu and macOS, and parses the PowerShell adapters on Windows. Native Windows behavior is still revalidated on a local Windows 10/11 host when required. The public template is intentionally free of personal memory and generated state.
+Mote is actively maintained. For every pull request and push to `main`, GitHub Actions runs the isolated Python tests, which cover the shared logic and the cross-platform static checks, on Ubuntu and macOS, and parses the PowerShell adapters on Windows. Native Windows behavior is still revalidated on a local Windows 10/11 host when required. The public template is intentionally free of personal memory and generated state.
 
 Created and primarily maintained by [Yichen (@mcncarl)](https://github.com/mcncarl).
 
