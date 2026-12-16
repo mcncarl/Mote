@@ -59,6 +59,16 @@ class StateCheckReuseTests(unittest.TestCase):
                     self.assertIsNone(env._state_check_cache)
             self.assertTrue(sleep.called)
 
+    def test_linux_fine_ctime_can_lead_the_coarse_clock(self):
+        with (
+            mock.patch.object(env.sys, "platform", "linux"),
+            mock.patch.object(env, "_linux_coarse_time_ns", side_effect=[100, 110]),
+            mock.patch.object(env, "_state_file_stats", side_effect=[(("first",), 103), (("latest",), 105)]),
+            mock.patch.object(env.time, "sleep") as sleep,
+        ):
+            self.assertEqual(env._state_check_fingerprint(self.path), ("latest",))
+            sleep.assert_called_once()
+
     def test_commit_invalidates_scan(self):
         with mock.patch.object(env.time, "monotonic", return_value=10):
             self.check()

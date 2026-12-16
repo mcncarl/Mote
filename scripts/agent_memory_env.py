@@ -1080,8 +1080,9 @@ def _state_check_fingerprint(path: Path) -> tuple[object, ...]:
         parts, newest = _state_file_stats(path)
         if tick is not None and newest < tick:
             return parts
-        if attempt == 0 and tick is not None and newest == tick:
-            # Bound the wait to a fresh file, then re-stat all sidecars.
+        if attempt == 0 and tick is not None:
+            # Fine-grained ctime can also lead the coarse clock. Wait
+            # once, then re-stat all files against a newly sampled tick.
             time.sleep(0.012)
             continue
         break
