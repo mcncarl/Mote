@@ -222,6 +222,9 @@ def run_command(
         for key, value in os.environ.items()
         if not any(token in key.upper() for token in ("KEY", "TOKEN", "SECRET", "PASSWORD", "COOKIE", "CREDENTIAL"))
         and "PROXY" not in key.upper()
+        # Dropping only KEY_n leaves an invalid Git config and exposes VALUE_n.
+        and key != "GIT_CONFIG_COUNT"
+        and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
     }
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("PYTHONUTF8", "1")

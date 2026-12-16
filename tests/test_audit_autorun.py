@@ -47,6 +47,25 @@ def args(**overrides: object) -> argparse.Namespace:
 
 
 class AuditAutorunDoctorTests(unittest.TestCase):
+    def test_git_config_overrides_are_removed_as_complete_tuples(self) -> None:
+        overrides = {
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "example.first",
+            "GIT_CONFIG_VALUE_0": "private-value",
+            "GIT_CONFIG_KEY_1": "example.second",
+            "GIT_CONFIG_VALUE_1": "other-value",
+        }
+        with mock.patch.dict(os.environ, overrides):
+            git = autorun.run_command(["git", "config", "--list", "--name-only"])
+            self.assertTrue(git["ok"], git["stderr"])
+            probe = autorun.run_command([
+                sys.executable, "-c",
+                "import os; print([k for k in os.environ if k == 'GIT_CONFIG_COUNT' "
+                "or k.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))])",
+            ])
+            self.assertTrue(probe["ok"], probe["stderr"])
+            self.assertEqual(probe["stdout"].strip(), "[]")
+
     def test_due_audit_runs_doctor_and_notifies_on_health_warning(self) -> None:
         audit_result = {
             "ok": True,
