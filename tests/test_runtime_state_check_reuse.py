@@ -45,6 +45,30 @@ class StateCheckReuseTests(unittest.TestCase):
             self.assertEqual(self.check(), "ok")
         self.assertEqual(len(self.scans), 1)
 
+    def test_linux_ambiguous_tick_or_clock_failure_never_reuses_a_scan(self):
+        with (
+            mock.patch.object(env.sys, "platform", "linux"),
+            mock.patch.object(env.time, "sleep") as sleep,
+        ):
+            for tick in (self.path.stat().st_ctime_ns, 0, None):
+                with self.subTest(tick=tick), mock.patch.object(env, "_linux_coarse_time_ns", return_value=tick):
+                    self.scans.clear()
+                    self.check()
+                    self.check()
+                    self.assertEqual(len(self.scans), 2)
+                    self.assertIsNone(env._state_check_cache)
+            self.assertTrue(sleep.called)
+
+    def test_linux_fine_ctime_can_lead_the_coarse_clock(self):
+        with (
+            mock.patch.object(env.sys, "platform", "linux"),
+            mock.patch.object(env, "_linux_coarse_time_ns", side_effect=[100, 110]),
+            mock.patch.object(env, "_state_file_stats", side_effect=[(("first",), 103), (("latest",), 105)]),
+            mock.patch.object(env.time, "sleep") as sleep,
+        ):
+            self.assertEqual(env._state_check_fingerprint(self.path), ("latest",))
+            sleep.assert_called_once()
+
     def test_commit_invalidates_scan(self):
         with mock.patch.object(env.time, "monotonic", return_value=10):
             self.check()
