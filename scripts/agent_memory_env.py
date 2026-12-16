@@ -1070,6 +1070,35 @@ if hasattr(os, "register_at_fork"):
 
 def _state_check_fingerprint(path: Path) -> tuple[object, ...]:
     """Identify the exact on-disk SQLite generation, including pending WAL."""
+    if not sys.platform.startswith("linux"):
+        return _state_file_stats(path)[0]
+    # Linux (including WSL2) can assign identical ctimes to multiple writes
+    # within one kernel tick. Only reuse a generation older than the tick
+    # sampled BEFORE lstat. Never open a second fd to a locked SQLite file.
+    for attempt in range(2):
+        tick = _linux_coarse_time_ns()
+        parts, newest = _state_file_stats(path)
+        if tick is not None and newest < tick:
+            return parts
+        if attempt == 0 and tick is not None and newest == tick:
+            # Bound the wait to a fresh file, then re-stat all sidecars.
+            time.sleep(0.012)
+            continue
+        break
+    # Unavailable clock, ongoing writes or clock rollback: do a full scan.
+    return (*parts, object())
+
+
+def _linux_coarse_time_ns() -> int | None:
+    try:
+        # Linux UAPI CLOCK_REALTIME_COARSE is not exported by all Pythons.
+        return time.clock_gettime_ns(getattr(time, "CLOCK_REALTIME_COARSE", 5))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _state_file_stats(path: Path) -> tuple[tuple[object, ...], int]:
+    newest = 0
     parts: list[object] = [os.getpid(), str(absolute_path(path))]
     for suffix in ("", "-wal", "-journal"):
         try:
@@ -1081,12 +1110,13 @@ def _state_check_fingerprint(path: Path) -> tuple[object, ...]:
             continue
         if not stat.S_ISREG(metadata.st_mode):
             raise StateSecurityError("runtime state generation is not a regular file")
+        newest = max(newest, metadata.st_ctime_ns)
         # ctime detects same-size edits even when mtime is restored. Windows'
         # ctime has different semantics, so reuse is disabled there below.
         parts.append((metadata.st_dev, metadata.st_ino, metadata.st_size,
                       metadata.st_mtime_ns, metadata.st_ctime_ns, metadata.st_mode,
                       metadata.st_uid, metadata.st_gid, metadata.st_nlink))
-    return tuple(parts)
+    return tuple(parts), newest
 
 
 def _runtime_state_quick_check(

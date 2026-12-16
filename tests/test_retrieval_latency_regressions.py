@@ -49,7 +49,7 @@ class RetrievalLatencyRegressionTests(unittest.TestCase):
             with contextlib.closing(sqlite3.connect(path)) as conn:
                 scans = []
                 conn.set_trace_callback(scans.append)
-                with mock.patch.object(env, "time", SimpleNamespace(monotonic=lambda: 10)):
+                with mock.patch.object(env.time, "monotonic", return_value=10):
                     for _ in range(2):
                         self.assertEqual(env._runtime_state_quick_check(
                             conn, path, opened_generation=env._state_check_fingerprint(path)), "ok")
