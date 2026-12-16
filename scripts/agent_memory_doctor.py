@@ -3065,6 +3065,19 @@ def repair_derived() -> list[dict[str, Any]]:
     return actions
 
 
+def large_memory_documents(
+    docs: list[sqlite3.Row], *, index_ok: bool,
+) -> list[dict[str, Any]]:
+    """Only the exact machine-generated root index is exempt from manual compaction."""
+    return [
+        {"rel_path": str(row["rel_path"]), "lines": int(row["line_count"]), "bytes": int(row["size_bytes"])}
+        for row in docs
+        if str(row["status"]) in {"active", "candidate"}
+        and not (index_ok and row["rel_path"] == "INDEX.md")
+        and (int(row["line_count"]) > 180 or int(row["size_bytes"]) > 24576)
+    ]
+
+
 def collect_checks(
     allow_dirty_memory: bool = False,
     *,
@@ -3482,12 +3495,7 @@ def collect_checks(
         f"Explicit verification/provenance classification on {len(docs) - weak}/{len(docs)} docs.",
         {"by_source": source_counts, "needs_review": weak},
     )
-    large = [
-        {"rel_path": str(row["rel_path"]), "lines": int(row["line_count"]), "bytes": int(row["size_bytes"])}
-        for row in docs
-        if str(row["status"]) in {"active", "candidate"}
-        and (int(row["line_count"]) > 180 or int(row["size_bytes"]) > 24576)
-    ]
+    large = large_memory_documents(docs, index_ok=index_ok)
     add(checks, "large_memory_files", "warn" if large else "pass", f"{len(large)} docs exceed compaction advisory thresholds.", {"files": large})
     search_hygiene = search_observability_hygiene(conn)
     search_privacy_ok = not any(search_hygiene.values())

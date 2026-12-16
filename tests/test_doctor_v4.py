@@ -26,6 +26,20 @@ import agent_memory_migrate as migrate
 
 
 class DoctorV4ReadOnlyGatesTests(unittest.TestCase):
+    def test_compaction_exempts_only_the_verified_generated_root_index(self) -> None:
+        def doc(path, lines=181, size=1, status="active"):
+            return dict(rel_path=path, line_count=lines, size_bytes=size, status=status)
+
+        rows = [doc("INDEX.md"), doc("project/INDEX.md"), doc("note.md", 180, 24577, "candidate"),
+                doc("boundary.md", 180, 24576), doc("past.md", status="archived")]
+        for verified in (False, True):
+            with self.subTest(verified=verified):
+                large = doctor.large_memory_documents(rows, index_ok=verified)
+                self.assertEqual(
+                    [row["rel_path"] for row in large],
+                    ([] if verified else ["INDEX.md"]) + ["project/INDEX.md", "note.md"],
+                )
+
     def test_shadow_without_current_version_start_is_visible_but_reads_remain_available(self) -> None:
         with (
             mock.patch.object(doctor, "SEMANTIC_CONFIG", {"ranking_version": "hybrid-v2-shadow"}),
